@@ -118,31 +118,76 @@ function toMlError(service: MlService, err: unknown): MlServiceError {
   return new MlServiceError(service, ML_UNAVAILABLE_MESSAGE, err);
 }
 
-async function postJson<T>(
-  path: string,
-  body: unknown,
-  service: "nlu" | "health" | "chat" | "translate"
-): Promise<T> {
+// On Render's free plan the AI service goes to sleep after 15 quiet minutes. While it sleeps, Render's front door
+// answers our calls with 429/502/503/504 (or nothing at all) and does not always wake the service by itself.
+// A plain GET /healthz does wake it, so on those answers we wake it and retry once.
+const WAKE_STATUSES = new Set([429, 502, 503, 504]);
+const WAKE_NETWORK_CODES = new Set(["ECONNRESET", "ECONNREFUSED", "EAI_AGAIN", "ENOTFOUND"]);
+const WAKE_BUDGET_MS = 40_000;
+
+/** True when nobody at the AI service answered (as opposed to the AI service answering with an error of its own). */
+function looksAsleep(err: unknown): boolean {
+  if (!(err instanceof AxiosError)) return false;
+  const res = err.response;
+  if (!res) return Boolean(err.code && WAKE_NETWORK_CODES.has(err.code));
+  if (!WAKE_STATUSES.has(res.status)) return false;
+  // The AI service reports its own errors as JSON with a "detail" field. Anything else came from Render.
+  const data = res.data as unknown;
+  return !(data && typeof data === "object" && "detail" in data);
+}
+
+async function wakeAiService(): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < WAKE_BUDGET_MS) {
+    try {
+      await http.get("/healthz", { timeout: 25_000 });
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+    }
+  }
+}
+
+/** Run one AI-service call. If the service looks asleep, wake it and try once more. */
+async function withWake<T>(service: MlService, call: () => Promise<T>): Promise<T> {
   try {
-    const res = await http.post<T>(path, body, {
-      headers: { "Content-Type": "application/json" },
-    });
-    return res.data;
+    return await call();
+  } catch (err) {
+    if (!looksAsleep(err)) throw toMlError(service, err);
+    logger.warn(
+      { service, status: err instanceof AxiosError ? err.response?.status : undefined },
+      "AI service looks asleep: waking it and retrying once"
+    );
+  }
+  await wakeAiService();
+  try {
+    return await call();
   } catch (err) {
     throw toMlError(service, err);
   }
 }
 
+async function postJson<T>(
+  path: string,
+  body: unknown,
+  service: "nlu" | "health" | "chat" | "translate"
+): Promise<T> {
+  return withWake(service, async () => {
+    const res = await http.post<T>(path, body, {
+      headers: { "Content-Type": "application/json" },
+    });
+    return res.data;
+  });
+}
+
 async function postForm<T>(path: string, form: FormData, service: "stt" | "health"): Promise<T> {
-  try {
+  return withWake(service, async () => {
     const res = await http.post<T>(path, form, {
       headers: { "Content-Type": "multipart/form-data" },
       timeout: 90_000,
     });
     return res.data;
-  } catch (err) {
-    throw toMlError(service, err);
-  }
+  });
 }
 
 export interface UploadLike {
@@ -190,16 +235,14 @@ export const mlClient = {
 
   /** Read a reply aloud. Returns the audio bytes (mp3, or ogg/opus for WhatsApp voice notes). */
   async speak(text: string, language: SpokenLanguage, format: "mp3" | "opus" = "mp3"): Promise<Buffer> {
-    try {
+    return withWake("tts", async () => {
       const res = await http.post<ArrayBuffer>(
         "/tts/speak",
         { text, language, format },
         { responseType: "arraybuffer", timeout: 60_000, headers: { "Content-Type": "application/json" } }
       );
       return Buffer.from(res.data);
-    } catch (err) {
-      throw toMlError("tts", err);
-    }
+    });
   },
 
   /** Chatbot mode: a plain-text answer to a general question. Never changes any record. */
