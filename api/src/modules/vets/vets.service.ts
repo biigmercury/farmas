@@ -71,42 +71,44 @@ function toPlace(el: OverpassElement, lat: number, lng: number): VetPlace | null
   };
 }
 
+// The browser gives up after 45 s, so the whole lookup must finish well inside that, even when the free servers are stuck.
+const SERVER_TIMEOUT_MS = 10_000;
+
+async function queryOneServer(url: string, query: string, signal: AbortSignal): Promise<OverpassElement[]> {
+  const res = await axios.post<{ elements?: OverpassElement[]; remark?: string }>(url, `data=${encodeURIComponent(query)}`, {
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "*/*",
+      "User-Agent": "FarmAs/1.0 (livestock app)",
+    },
+    timeout: SERVER_TIMEOUT_MS,
+    signal,
+  });
+  // A busy server can answer 200 with a "timed out" remark and no data: treat that as a failure.
+  if (res.data.remark && /timed out|out of memory/i.test(res.data.remark) && !(res.data.elements ?? []).length) {
+    throw new Error(res.data.remark);
+  }
+  return res.data.elements ?? [];
+}
+
 async function queryOverpass(lat: number, lng: number, radius: number): Promise<OverpassElement[]> {
   const around = `(around:${radius},${lat},${lng})`;
   const query =
-    `[out:json][timeout:12];(` +
+    `[out:json][timeout:8];(` +
     `node["amenity"="veterinary"]${around};way["amenity"="veterinary"]${around};` +
     `node["healthcare"="veterinary"]${around};way["healthcare"="veterinary"]${around};` +
     `);out center 40;`;
 
-  // These servers are free and shared, so they sometimes answer 5xx for a moment: go round the list twice.
-  let lastError: unknown;
-  for (let round = 0; round < 2; round++) {
-    for (const url of OVERPASS_URLS) {
-      try {
-        const res = await axios.post<{ elements?: OverpassElement[]; remark?: string }>(
-          url,
-          `data=${encodeURIComponent(query)}`,
-          {
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded",
-              Accept: "*/*",
-              "User-Agent": "FarmAs/1.0 (livestock app)",
-            },
-            timeout: 14_000,
-          }
-        );
-        // A busy server can answer 200 with a "timed out" remark and no data: treat that as a failure.
-        if (res.data.remark && /timed out|out of memory/i.test(res.data.remark) && !(res.data.elements ?? []).length) {
-          throw new Error(res.data.remark);
-        }
-        return res.data.elements ?? [];
-      } catch (err) {
-        lastError = err;
-      }
-    }
+  // These servers are free and shared, so they are often slow or down. Ask all of them at once and take the first
+  // good answer, then stop the others. Total wait is at most SERVER_TIMEOUT_MS, however many are stuck.
+  const stop = new AbortController();
+  try {
+    return await Promise.any(OVERPASS_URLS.map((url) => queryOneServer(url, query, stop.signal)));
+  } catch (err) {
+    throw err instanceof AggregateError ? (err.errors[0] ?? err) : err;
+  } finally {
+    stop.abort();
   }
-  throw lastError;
 }
 
 /** The vet clinics closest to a point, nearest first (at most 5). Never invents a clinic. */
