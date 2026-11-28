@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui";
-import { VetCards } from "@/components/vets";
+import { GoogleMapsButton, VetCards } from "@/components/vets";
 import { useRecorder } from "@/hooks/use-recorder";
 import { useSpeech } from "@/hooks/use-speech";
 import { ApiError } from "@/lib/api";
@@ -392,16 +392,7 @@ export default function AiChat() {
                   </button>
                 )}
                 {m.vets && m.vets.length > 0 && <VetCards vets={m.vets} searchUrl={m.searchUrl} />}
-                {m.vets && m.vets.length === 0 && m.searchUrl && (
-                  <a
-                    href={m.searchUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="label mt-3 inline-flex min-h-11 items-center rounded-full border border-forest bg-lime px-4"
-                  >
-                    Search on Google Maps
-                  </a>
-                )}
+                {m.vets && m.vets.length === 0 && m.searchUrl && <GoogleMapsButton href={m.searchUrl} className="mt-3" />}
                 {m.pending && (
                   <div className="mt-3 rounded-xl bg-lime p-3">
                     <p className="font-mono text-sm">{m.pending.summary}</p>

@@ -7,6 +7,34 @@ import { ApiError } from "@/lib/api";
 import type { VetVM } from "@/lib/types";
 import { findVets, type VetSearchResult } from "@/services/vets";
 
+/** A Google Maps search for vets around a point. Built here too, so it still works when our server cannot answer. */
+export function mapsUrlFor(pos: { lat: number; lng: number }): string {
+  return `https://www.google.com/maps/search/veterinary+clinic/@${pos.lat.toFixed(5)},${pos.lng.toFixed(5)},13z`;
+}
+
+/** The main way to find a vet when we have no clinic list: opens Google Maps (the Maps app on a phone) at the farmer's spot. */
+export function GoogleMapsButton({ href, className = "" }: { href: string; className?: string }) {
+  return (
+    <div className={className}>
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="label inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full border border-forest bg-forest px-5 py-2 text-lime transition-colors hover:bg-forest-2"
+      >
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11Z" />
+          <circle cx="12" cy="10" r="2.5" />
+        </svg>
+        Open Google Maps: vets near you
+      </a>
+      <p className="mt-2 text-sm text-forest/70">
+        Google Maps will show clinics around you. Tap one to call it or get directions.
+      </p>
+    </div>
+  );
+}
+
 /** Tappable vet clinics: call, get directions, or search wider on Google Maps. */
 export function VetCards({ vets, searchUrl }: { vets: VetVM[]; searchUrl?: string | null }) {
   return (
@@ -57,12 +85,16 @@ export function NearbyVets() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<VetSearchResult | null>(null);
+  // Set once the phone has told us where it is, so Google Maps stays one tap away even if our server fails.
+  const [mapsUrl, setMapsUrl] = useState("");
 
   async function search() {
     setBusy(true);
     setError("");
+    setMapsUrl("");
     try {
       const pos = await getPosition();
+      setMapsUrl(mapsUrlFor(pos));
       setResult(await findVets(pos));
     } catch (e) {
       setResult(null);
@@ -89,19 +121,20 @@ export function NearbyVets() {
           {error}
         </p>
       )}
-      {result && (
+      {/* Our server failed, but we know where the phone is: Google Maps still works. */}
+      {error && mapsUrl && <GoogleMapsButton href={mapsUrl} className="mt-3" />}
+      {result && result.vets.length === 0 && (
         <>
-          {result.vets.length === 0 ? (
-            <p className="mt-3 text-sm">
-              {result.lookupFailed
-                ? "I could not reach the map just now."
-                : "I did not find a vet clinic in the map data near you."}{" "}
-              Try Google Maps below.
-            </p>
-          ) : null}
-          <VetCards vets={result.vets} searchUrl={result.searchUrl} />
+          <p className="mt-3 text-sm">
+            {result.lookupFailed
+              ? "Our clinic list is not available right now."
+              : "We found no listed clinic near you."}{" "}
+            Google Maps can still show vets around you.
+          </p>
+          <GoogleMapsButton href={result.searchUrl || mapsUrl} className="mt-3" />
         </>
       )}
+      {result && result.vets.length > 0 && <VetCards vets={result.vets} searchUrl={result.searchUrl} />}
     </Card>
   );
 }
